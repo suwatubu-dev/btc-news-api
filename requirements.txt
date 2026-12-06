@@ -1,6 +1,7 @@
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
-edge-tts==6.1.19
-httpx==0.28.1
-Pillow==11.1.0
-pydantic==2.10.4
+fastapi
+uvicorn[standard]
+httpx
+edge-tts>=6.1.12
+gTTS>=2.5.1
+Pillow
+pydantic
