@@ -12,10 +12,11 @@ import edge_tts
 import httpx
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
+from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFilter
 from pydantic import BaseModel
 
-app = FastAPI(title="BTC News API - Multiscene Video", version="2.2.0")
+app = FastAPI(title="BTC News API - Multiscene Video", version="2.3.0")
 
 # ---------------------------------------------------------------------------
 # Config
@@ -158,8 +159,29 @@ async def generate_tts_audio(text: str, voice: str, rate: str, out_mp3: Path):
     clean_text = " ".join(text.strip().split())
     if not clean_text:
         clean_text = "ติดตามสรุปข่าวและมุมมองตลาดคริปโตประจำวัน"
-    communicate = edge_tts.Communicate(clean_text, voice=voice, rate=rate)
-    await asyncio.wait_for(communicate.save(str(out_mp3)), timeout=TTS_TIMEOUT)
+
+    out_mp3.unlink(missing_ok=True)
+
+    # 1) ลองใช้ edge_tts ก่อน
+    try:
+        communicate = edge_tts.Communicate(clean_text, voice=voice, rate=rate)
+        await asyncio.wait_for(communicate.save(str(out_mp3)), timeout=TTS_TIMEOUT)
+        if out_mp3.exists() and out_mp3.stat().st_size > 1024:
+            return
+        raise RuntimeError("edge_tts สร้างไฟล์เสียงว่างหรือขนาดเล็กผิดปกติ")
+    except Exception as e:
+        print(f"[TTS] edge_tts failed ({e}), falling back to gTTS...")
+        out_mp3.unlink(missing_ok=True)
+
+    # 2) Fallback ไปใช้ gTTS เมื่อ edge_tts โดนบล็อกหรือเกิดข้อผิดพลาด
+    def _run_gtts():
+        tts = gTTS(text=clean_text, lang="th")
+        tts.save(str(out_mp3))
+
+    await asyncio.to_thread(_run_gtts)
+
+    if not out_mp3.exists() or out_mp3.stat().st_size == 0:
+        raise RuntimeError("ทั้ง edge_tts และ gTTS ไม่สามารถสร้างไฟล์เสียงได้")
 
 
 def run_cmd(cmd: list[str], timeout: int) -> subprocess.CompletedProcess:
