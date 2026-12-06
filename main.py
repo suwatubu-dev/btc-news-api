@@ -10,12 +10,12 @@ from typing import Optional
 
 import edge_tts
 import httpx
-from fastapi import BackgroundTasks, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image, ImageDraw, ImageFilter
 from pydantic import BaseModel
 
-app = FastAPI(title="BTC News API - Multiscene Video", version="2.1.0")
+app = FastAPI(title="BTC News API - Multiscene Video", version="2.2.0")
 
 # ---------------------------------------------------------------------------
 # Config
@@ -53,12 +53,17 @@ class MultisceneRequest(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Health
+# Health (รองรับทั้ง GET และ HEAD กัน 405 Method Not Allowed)
 # ---------------------------------------------------------------------------
-@app.get("/")
-@app.get("/health")
-async def health_check():
-    return {"status": "ok", "service": "btc-news-api"}
+@app.api_route("/", methods=["GET", "HEAD"])
+@app.api_route("/health", methods=["GET", "HEAD"])
+async def health_check(request: Request):
+    if request.method == "HEAD":
+        return Response(status_code=200)
+    return JSONResponse(
+        status_code=200,
+        content={"status": "ok", "service": "btc-news-api"},
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +197,7 @@ def get_audio_duration(audio_path: Path) -> float:
 def render_scene_clip(img_path: Path, audio_path: Path, out_mp4: Path, duration: float):
     total_frames = int(duration * FPS) + 15
     # หมายเหตุ: ไม่ใช้ -loop 1 เพราะ zoompan จะสร้าง d เฟรมต่อ 1 เฟรมอินพุต
-    # ทำให้เฟรมบวมมหาศาลและกิน CPU/RAM. ใช้รูปเดียว แล้วให้ zoompan สร้างเฟรมเอง
+    # ทำให้เฟรมบวมมหาศาลและกิน CPU/RAM ใช้รูปเดียว แล้วให้ zoompan สร้างเฟรมเอง
     vf = (
         "scale=1188:2112,"
         f"zoompan=z='min(zoom+0.0008,1.10)':d={total_frames}"
@@ -275,7 +280,7 @@ async def build_video(req: MultisceneRequest, work_dir: Path) -> Path:
     rate = req.rate or "+5%"
 
     clip_paths: list[Path] = []
-    async with httpx.AsyncClient(headers=headers) as client:
+    async with httpx.AsyncClient(headers=headers, timeout=45.0) as client:
         for idx, text, img_url, prompt in scenes:
             raw_img = work_dir / f"raw_{idx}.jpg"
             formatted_img = work_dir / f"scene_{idx}.jpg"
@@ -333,7 +338,7 @@ async def create_multiscene_video(
 
 
 # ---------------------------------------------------------------------------
-# Endpoint 2: แบบ async job (แนะนำ) - ตอบทันที แล้วให้ n8n poll สถานะ
+# Endpoint 2: แบบ async job - ตอบทันที แล้วให้ client/n8n poll สถานะ
 # ---------------------------------------------------------------------------
 def cleanup_old_jobs():
     now = time.time()
