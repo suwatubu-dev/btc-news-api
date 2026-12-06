@@ -1,4 +1,5 @@
 import asyncio
+import gc
 import shutil
 import subprocess
 import tempfile
@@ -16,7 +17,7 @@ from gtts import gTTS
 from PIL import Image, ImageDraw, ImageFilter
 from pydantic import BaseModel
 
-app = FastAPI(title="BTC News API - Multiscene Video", version="2.3.0")
+app = FastAPI(title="BTC News API - Multiscene Video", version="2.4.0")
 
 # ---------------------------------------------------------------------------
 # Config
@@ -24,7 +25,7 @@ app = FastAPI(title="BTC News API - Multiscene Video", version="2.3.0")
 FFMPEG_TIMEOUT = 180  # วินาทีต่อคลิป
 TTS_TIMEOUT = 60  # วินาทีต่อ scene
 JOB_TTL = 30 * 60  # เก็บ job/ไฟล์ไว้ 30 นาที
-FPS = 30
+FPS = 20
 
 # เรนเดอร์ได้ทีละ 1 งานเท่านั้น กัน RAM เต็ม (OOM) บน instance เล็ก
 RENDER_SEM = asyncio.Semaphore(1)
@@ -80,7 +81,7 @@ def build_flux_fallback(prompt: str, seed: int) -> str:
     )
     return (
         f"https://pollinations.ai/p/{encoded}"
-        f"?model=flux&width=1080&height=1920&seed={seed}&nologo=true"
+        f"?model=flux&width=720&height=1280&seed={seed}&nologo=true"
     )
 
 
@@ -106,18 +107,18 @@ async def download_image(client: httpx.AsyncClient, url: str, dest: Path) -> boo
 
 
 def create_fallback_card(dest: Path):
-    img = Image.new("RGB", (1080, 1920), color=(15, 23, 42))
+    img = Image.new("RGB", (720, 1280), color=(15, 23, 42))
     draw = ImageDraw.Draw(img)
-    for y in range(0, 1920, 4):
-        shade = int(15 + (y / 1920) * 25)
-        draw.line([(0, y), (1080, y)], fill=(shade, shade + 8, shade + 24))
-    img.save(dest, "JPEG", quality=92)
+    for y in range(0, 1280, 4):
+        shade = int(15 + (y / 1280) * 25)
+        draw.line([(0, y), (720, y)], fill=(shade, shade + 8, shade + 24))
+    img.save(dest, "JPEG", quality=88)
 
 
 def format_vertical_9_16(raw_path: Path, out_path: Path):
     with Image.open(raw_path) as im:
         im = im.convert("RGB")
-        target_w, target_h = 1080, 1920
+        target_w, target_h = 720, 1280
 
         bg_ratio = max(target_w / im.width, target_h / im.height)
         bg = im.resize(
@@ -127,7 +128,7 @@ def format_vertical_9_16(raw_path: Path, out_path: Path):
         left = (bg.width - target_w) // 2
         top = (bg.height - target_h) // 2
         bg = bg.crop((left, top, left + target_w, top + target_h)).filter(
-            ImageFilter.GaussianBlur(radius=28)
+            ImageFilter.GaussianBlur(radius=22)
         )
 
         if im.height > im.width:
@@ -149,7 +150,7 @@ def format_vertical_9_16(raw_path: Path, out_path: Path):
             y = (target_h - fg.height) // 2
             bg.paste(fg, (x, y))
 
-        bg.save(out_path, "JPEG", quality=92)
+        bg.save(out_path, "JPEG", quality=88)
 
 
 # ---------------------------------------------------------------------------
@@ -217,14 +218,13 @@ def get_audio_duration(audio_path: Path) -> float:
 # Video helpers
 # ---------------------------------------------------------------------------
 def render_scene_clip(img_path: Path, audio_path: Path, out_mp4: Path, duration: float):
-    total_frames = int(duration * FPS) + 15
-    # หมายเหตุ: ไม่ใช้ -loop 1 เพราะ zoompan จะสร้าง d เฟรมต่อ 1 เฟรมอินพุต
-    # ทำให้เฟรมบวมมหาศาลและกิน CPU/RAM ใช้รูปเดียว แล้วให้ zoompan สร้างเฟรมเอง
+    total_frames = int(duration * FPS) + 12
+    # ลดขนาดบัฟเฟอร์ก่อนเข้า zoompan และตั้งผลลัพธ์เป็น 720x1280 เพื่อคุม RAM บน Render 512MB
     vf = (
-        "scale=1188:2112,"
+        "scale=792:1408,"
         f"zoompan=z='min(zoom+0.0008,1.10)':d={total_frames}"
         ":x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
-        f":s=1080x1920:fps={FPS}"
+        f":s=720x1280:fps={FPS}"
     )
     cmd = [
         "ffmpeg",
@@ -244,13 +244,13 @@ def render_scene_clip(img_path: Path, audio_path: Path, out_mp4: Path, duration:
         "-preset",
         "ultrafast",
         "-crf",
-        "26",
+        "27",
         "-pix_fmt",
         "yuv420p",
         "-c:a",
         "aac",
         "-b:a",
-        "128k",
+        "96k",
         "-ar",
         "44100",
         "-shortest",
@@ -327,13 +327,15 @@ async def build_video(req: MultisceneRequest, work_dir: Path) -> Path:
             )
             clip_paths.append(clip_mp4)
 
-            # ลบไฟล์ชั่วคราวของ scene นี้ ลดพื้นที่ดิสก์
+            # ลบไฟล์ชั่วคราวของ scene นี้ ลดพื้นที่ดิสก์และคืน RAM
             raw_img.unlink(missing_ok=True)
             formatted_img.unlink(missing_ok=True)
             audio_mp3.unlink(missing_ok=True)
+            gc.collect()
 
     final_video = work_dir / "final_reels.mp4"
     await asyncio.to_thread(concat_clips, clip_paths, final_video, work_dir)
+    gc.collect()
     return final_video
 
 
